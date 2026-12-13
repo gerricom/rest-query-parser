@@ -167,11 +167,64 @@ func Test_DateFilter(t *testing.T) {
 
 		where, err := filter.Where()
 		assert.NoError(t, err)
-		assert.Equal(t, "created_at IN (?, ?, ?)", where)
+		assert.Equal(t, "((created_at >= ? AND created_at < ?) OR (created_at >= ? AND created_at < ?) OR (created_at >= ? AND created_at < ?))", where)
 
 		args, err := filter.Args()
 		assert.NoError(t, err)
-		assert.Equal(t, []any{"2026-08-19", "2026-08-18", "2020-10-02"}, args)
+		assert.Equal(t, []any{"2026-08-19", "2026-08-20", "2026-08-18", "2026-08-19", "2020-10-02", "2020-10-03"}, args)
+	})
+
+	t.Run("whole day ranges", func(t *testing.T) {
+		tests := []struct {
+			key, value string
+			where      string
+			args       []any
+		}{
+			{"created_at[gte]", "2026-12-09", "created_at >= ?", []any{"2026-12-09"}},
+			{"created_at[lt]", "2026-12-09", "created_at < ?", []any{"2026-12-09"}},
+			{"created_at[lte]", "2026-12-09", "created_at < ?", []any{"2026-12-10"}},
+			{"created_at[gt]", "2026-12-09", "created_at >= ?", []any{"2026-12-10"}},
+			{"created_at", "2026-12-09", "(created_at >= ? AND created_at < ?)", []any{"2026-12-09", "2026-12-10"}},
+			{"created_at[eq]", "2026-12-31", "(created_at >= ? AND created_at < ?)", []any{"2026-12-31", "2027-01-01"}},
+			{"created_at[ne]", "2026-12-09", "(created_at < ? OR created_at >= ?)", []any{"2026-12-09", "2026-12-10"}},
+			{"created_at[lte]", "2024-02-28", "created_at < ?", []any{"2024-02-29"}},
+			{"created_at[in]", "2026-12-09", "(created_at >= ? AND created_at < ?)", []any{"2026-12-09", "2026-12-10"}},
+			{"created_at[nin]", "2026-12-09,2026-12-24", "((created_at < ? OR created_at >= ?) AND (created_at < ? OR created_at >= ?))", []any{"2026-12-09", "2026-12-10", "2026-12-24", "2026-12-25"}},
+		}
+
+		for _, tc := range tests {
+			name := tc.key + "=" + tc.value
+			filter, err := newFilter(tc.key, tc.value, ",", validations)
+			assert.NoError(t, err, name)
+
+			where, err := filter.Where()
+			assert.NoError(t, err, name)
+			assert.Equal(t, tc.where, where, name)
+
+			args, err := filter.Args()
+			assert.NoError(t, err, name)
+			assert.Equal(t, tc.args, args, name)
+		}
+	})
+
+	t.Run("single day between gte and lte", func(t *testing.T) {
+		q, err := NewParse(url.Values{
+			"created_at[gte]": []string{"2026-12-09"},
+			"created_at[lte]": []string{"2026-12-09"},
+		}, validations)
+		assert.NoError(t, err)
+
+		where := q.Where()
+		assert.Contains(t, where, "created_at >= ?")
+		assert.Contains(t, where, "created_at < ?")
+		assert.ElementsMatch(t, []any{"2026-12-09", "2026-12-10"}, q.Args())
+	})
+
+	t.Run("filter keeps the requested method and value", func(t *testing.T) {
+		filter, err := newFilter("created_at[lte]", "2026-12-09", ",", validations)
+		assert.NoError(t, err)
+		assert.Equal(t, LTE, filter.Method)
+		assert.Equal(t, "2026-12-09", filter.Value)
 	})
 
 	t.Run("null and empty", func(t *testing.T) {

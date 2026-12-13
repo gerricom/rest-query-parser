@@ -111,6 +111,27 @@ string in `Filter.Value`, so the SQL side never sees a relative value.
     }
 ```
 
+### Whole days
+
+A date filter always covers whole days, i.e. the half-open range `[X, X+1)`. This way columns
+holding a time of day or a zone offset (`2026-12-09 18:30:00+01:00`) match as well:
+
+| Filter | SQL | Args |
+| --- | --- | --- |
+| `created_at[gte]=X` | `created_at >= ?` | `X` |
+| `created_at[lt]=X` | `created_at < ?` | `X` |
+| `created_at[lte]=X` | `created_at < ?` | `X+1` |
+| `created_at[gt]=X` | `created_at >= ?` | `X+1` |
+| `created_at[eq]=X` | `(created_at >= ? AND created_at < ?)` | `X, X+1` |
+| `created_at[ne]=X` | `(created_at < ? OR created_at >= ?)` | `X, X+1` |
+| `created_at[in]=X,Y` | `((created_at >= ? AND created_at < ?) OR (...))` | `X, X+1, Y, Y+1` |
+| `created_at[nin]=X,Y` | `((created_at < ? OR created_at >= ?) AND (...))` | `X, X+1, Y, Y+1` |
+
+`created_at[gte]=2026-12-09&created_at[lte]=2026-12-09` therefore returns all rows of that day.
+The column is compared directly rather than through `date(created_at)`, so indexes stay usable
+and SQLite does not shift values with a zone offset to UTC. `Filter.Method` and `Filter.Value`
+keep the requested method and date; the range is only applied in `Where()` and `Args()`.
+
 ### Relative values
 
 | Value | Meaning |

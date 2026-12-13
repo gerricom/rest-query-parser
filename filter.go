@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type StateOR byte
@@ -207,6 +208,10 @@ func (f *Filter) parseValue(valueType string, value string, delimiter string) er
 func (f *Filter) Where() (string, error) {
 	var exp string
 
+	if f.isDateRange() {
+		return f.dateWhere()
+	}
+
 	switch f.Method {
 	case EQ, NE, GT, LT, GTE, LTE, LIKE, ILIKE, NLIKE, NILIKE:
 		exp = fmt.Sprintf("%s %s ?", f.Name, translateMethods[f.Method])
@@ -259,6 +264,10 @@ func (f *Filter) Where() (string, error) {
 func (f *Filter) Args() ([]any, error) {
 
 	args := make([]any, 0)
+
+	if f.isDateRange() {
+		return f.dateArgs()
+	}
 
 	switch f.Method {
 	case EQ, NE, GT, LT, GTE, LTE:
@@ -399,6 +408,111 @@ func (f *Filter) setDate(list []string) error {
 	f.Value = dates
 
 	return nil
+}
+
+// isDateRange reports whether the filter compares a date column against whole days.
+// GTE and LT already address the start of a day and are handled like any other type.
+func (f *Filter) isDateRange() bool {
+	if f.ValueType != "date" {
+		return false
+	}
+	switch f.Method {
+	case EQ, NE, GT, LTE, IN, NIN:
+		return true
+	}
+	return false
+}
+
+// dateWhere covers a whole day [X, X+1) per value, so columns holding a time of day
+// or a zone offset match as well:
+//
+//	LTE X -> col < X+1
+//	GT X  -> col >= X+1
+//	EQ X  -> (col >= X AND col < X+1)
+//	NE X  -> (col < X OR col >= X+1)
+//	IN    -> (EQ X1 OR EQ X2 ...)
+//	NIN   -> (NE X1 AND NE X2 ...)
+//
+// The column is compared directly instead of using date(col), which would shift
+// values with a zone offset to UTC and prevent the use of an index.
+func (f *Filter) dateWhere() (string, error) {
+	switch f.Method {
+	case LTE:
+		return fmt.Sprintf("%s < ?", f.Name), nil
+	case GT:
+		return fmt.Sprintf("%s >= ?", f.Name), nil
+	}
+
+	dates, err := f.dateValues()
+	if err != nil {
+		return "", err
+	}
+
+	inDay := fmt.Sprintf("(%s >= ? AND %s < ?)", f.Name, f.Name)
+	notInDay := fmt.Sprintf("(%s < ? OR %s >= ?)", f.Name, f.Name)
+
+	var cond, connector string
+	switch f.Method {
+	case EQ, IN:
+		cond, connector = inDay, " OR "
+	case NE, NIN:
+		cond, connector = notInDay, " AND "
+	}
+
+	if len(dates) == 1 {
+		return cond, nil
+	}
+
+	conds := make([]string, len(dates))
+	for i := range dates {
+		conds[i] = cond
+	}
+	return "(" + strings.Join(conds, connector) + ")", nil
+}
+
+// dateArgs returns the arguments matching the placeholders of dateWhere.
+func (f *Filter) dateArgs() ([]any, error) {
+	dates, err := f.dateValues()
+	if err != nil {
+		return nil, err
+	}
+
+	args := make([]any, 0, 2*len(dates))
+	for _, d := range dates {
+		next, err := nextDay(d)
+		if err != nil {
+			return nil, err
+		}
+		switch f.Method {
+		case LTE, GT:
+			args = append(args, next)
+		default:
+			args = append(args, d, next)
+		}
+	}
+	return args, nil
+}
+
+func (f *Filter) dateValues() ([]string, error) {
+	switch v := f.Value.(type) {
+	case string:
+		return []string{v}, nil
+	case []string:
+		if len(v) == 0 {
+			return nil, ErrBadFormat
+		}
+		return v, nil
+	}
+	return nil, ErrBadFormat
+}
+
+// nextDay returns the day after the 2006-01-02 formatted date s.
+func nextDay(s string) (string, error) {
+	date, err := time.Parse(DateLayout, s)
+	if err != nil {
+		return "", ErrBadFormat
+	}
+	return date.AddDate(0, 0, 1).Format(DateLayout), nil
 }
 
 func (f *Filter) setString(list []string) error {
