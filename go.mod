@@ -3,7 +3,7 @@ module github.com/gerricom/rest-query-parser
 go 1.27
 
 require (
-	github.com/go-ozzo/ozzo-validation/v4 v4.5.0
+	github.com/go-ozzo/ozzo-validation/v4 v4.7.0
 	github.com/google/uuid v1.6.0
 	github.com/stretchr/testify v1.12.1
 )
